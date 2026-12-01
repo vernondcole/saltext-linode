@@ -358,3 +358,22 @@ def test_loader_finds_driver_via_entry_point(tmp_path, opts):
     funcs = salt.loader.clouds(cloud_opts)
     assert "linode.create" in funcs
     assert "linode.get_plan_id" not in funcs
+
+
+def test_ssh_key_files_are_read(tmp_path):
+    key = tmp_path / "id.pub"
+    key.write_text("ssh-ed25519 AAAA file-key\n", encoding="utf-8")
+    vm_ = {
+        "driver": "my-linode:linode",
+        "ssh_key_files": [str(key)],
+        "ssh_pubkey": "ssh-ed25519 AAAA inline",
+    }
+    assert linode._get_ssh_keys(vm_) == ["ssh-ed25519 AAAA file-key", "ssh-ed25519 AAAA inline"]
+
+
+def test_unreadable_ssh_key_file_says_why(tmp_path):
+    """Seen live: salt-cloud ran as user 'salt' and a key under /root was
+    reported as 'Invalid SSH key file' instead of a permission problem."""
+    missing = tmp_path / "nope.pub"
+    with pytest.raises(SaltCloudSystemExit, match=r"Cannot read SSH key file .*nope\.pub"):
+        linode._get_ssh_keys({"driver": "my-linode:linode", "ssh_key_files": [str(missing)]})

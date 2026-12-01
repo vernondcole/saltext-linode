@@ -33,6 +33,11 @@ Ported from `salt/cloud/clouds/linode.py` at v3006.27.
 - Error messages for wrong call types named the wrong function
   (`avail_sizes`, `reboot`, `show_pricing`).
 
+- An unreadable `ssh_key_files` entry was reported as "Invalid SSH key
+  file". It now says the file cannot be read and why, and notes that
+  salt-cloud may run as the master's `user` (found live: a key under /root
+  with `user: salt`).
+
 ### Changed
 
 - Listing nodes reads IPs from the list response instead of fetching each

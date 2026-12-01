@@ -280,10 +280,17 @@ def _get_ssh_keys(vm_):
     if raw_pub_key is not None:
         ssh_keys.add(raw_pub_key)
 
-    for file in (Path(f).resolve() for f in _get_ssh_key_files(vm_)):
-        if not file.is_file():
-            raise SaltCloudSystemExit(f"Invalid SSH key file: {file}")
-        ssh_keys.add(file.read_text(encoding="utf-8").strip())
+    for file in (Path(f).expanduser() for f in _get_ssh_key_files(vm_)):
+        # Read directly: Path.is_file() returns False on permission errors, which
+        # hid the real cause when salt-cloud runs as a non-root ``user`` (e.g. salt)
+        # and the key lives under /root.
+        try:
+            ssh_keys.add(file.read_text(encoding="utf-8").strip())
+        except OSError as exc:
+            raise SaltCloudSystemExit(
+                f"Cannot read SSH key file {file}: {exc.strerror or exc}. Note that "
+                "salt-cloud may run as the master's configured 'user', not root."
+            ) from exc
 
     return sorted(ssh_keys)
 
