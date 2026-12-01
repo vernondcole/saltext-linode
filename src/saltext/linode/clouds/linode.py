@@ -87,14 +87,21 @@ Set up a profile configuration in ``/etc/salt/cloud.profiles.d/``:
         swap: 512
         userdata_file: /etc/salt/cloud.userdata.d/linode-apt-mirror.yml
 
-For example, this user data points Ubuntu's security repository at Linode's
-mirror, which keeps the bootstrap's ``apt-get update`` fast when
-``security.ubuntu.com`` is slow to reach:
+For example, this user data points Ubuntu's package and security
+repositories at Linode's mirror, which keeps the bootstrap's
+``apt-get update`` fast when ``security.ubuntu.com`` is slow to reach.
+Linode's images set ``preserve_sources_list: true``, which makes cloud-init
+ignore any mirror settings, so it must be turned off; ``primary`` must then
+be given too, or cloud-init uses ``<region>.clouds.archive.ubuntu.com``:
 
 .. code-block:: yaml
 
     #cloud-config
     apt:
+      preserve_sources_list: false
+      primary:
+        - arches: [default]
+          uri: http://mirrors.linode.com/ubuntu
       security:
         - arches: [default]
           uri: http://mirrors.linode.com/ubuntu
