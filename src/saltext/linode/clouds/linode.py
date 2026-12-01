@@ -56,6 +56,13 @@ The following profile parameters are supported:
 - **ssh_key_files**: (optional) A list of public key files to authorize.
 - **swap**: (optional) Swap partition size in MB. Defaults to ``256``.
 - **clonefrom**: (optional) The name of an existing Linode to clone from.
+- **userdata_file**: (optional) A file of user data (usually a cloud-init
+  ``#cloud-config``) for the VM, passed through Linode's Metadata service.
+  The image and region must support Metadata (Linode's own cloud-init images
+  do). Rendered with ``userdata_template`` (profile or master setting) when
+  one is set. Not used with ``clonefrom``.
+- **userdata**: (optional) The same user data given inline instead of in a
+  file. Set ``userdata`` or ``userdata_file``, not both.
 
 Set up a profile configuration in ``/etc/salt/cloud.profiles.d/``:
 
@@ -78,10 +85,24 @@ Set up a profile configuration in ``/etc/salt/cloud.profiles.d/``:
         ssh_interface: private_ips
         ssh_pubkey: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5...
         swap: 512
+        userdata_file: /etc/salt/cloud.userdata.d/linode-apt-mirror.yml
+
+For example, this user data points Ubuntu's security repository at Linode's
+mirror, which keeps the bootstrap's ``apt-get update`` fast when
+``security.ubuntu.com`` is slow to reach:
+
+.. code-block:: yaml
+
+    #cloud-config
+    apt:
+      security:
+        - arches: [default]
+          uri: http://mirrors.linode.com/ubuntu
 
 :depends: requests
 """
 
+import base64
 import ipaddress
 import json
 import logging
@@ -293,6 +314,35 @@ def _get_ssh_keys(vm_):
             ) from exc
 
     return sorted(ssh_keys)
+
+
+def _get_userdata(vm_):
+    """
+    Return the profile's user data (``userdata_file`` or inline ``userdata``),
+    rendered with ``userdata_template`` if one is set and base64-encoded for
+    Linode's Metadata service, or ``None`` when there is none.
+    """
+    userdata = config.get_cloud_config_value(
+        "userdata", vm_, __opts__, search_global=False, default=None
+    )
+    userdata_file = config.get_cloud_config_value(
+        "userdata_file", vm_, __opts__, search_global=False, default=None
+    )
+    if userdata is not None and userdata_file is not None:
+        raise SaltCloudConfigError("Set either 'userdata' or 'userdata_file', not both.")
+    if userdata_file is not None:
+        path = Path(userdata_file).expanduser()
+        try:
+            userdata = path.read_text(encoding="utf-8")
+        except OSError as exc:
+            raise SaltCloudSystemExit(
+                f"Cannot read userdata_file {path}: {exc.strerror or exc}. Note that "
+                "salt-cloud may run as the master's configured 'user', not root."
+            ) from exc
+    if userdata is None:
+        return None
+    userdata = __utils__["cloud.userdata_template"](__opts__, vm_, userdata)
+    return base64.b64encode(userdata.encode("utf-8")).decode("ascii")
 
 
 def _get_ssh_interface(vm_):
@@ -556,9 +606,12 @@ class LinodeAPI:
         assign_private_ip = _get_private_ip(vm_) or use_private_ip
         password = _get_password(vm_)
         swap_size = _get_swap_size(vm_)
+        userdata = _get_userdata(vm_)
 
         clonefrom_name = vm_.get("clonefrom")
         should_clone = bool(clonefrom_name)
+        if should_clone and userdata is not None:
+            log.warning("Ignoring user data for %s: it is not used with clonefrom", name)
 
         if should_clone:
             # Clone into a new Linode that carries the requested name.
@@ -579,21 +632,20 @@ class LinodeAPI:
                     data={"type": "ipv4", "public": False, "linode_id": result["id"]},
                 )
         else:
-            result = self._query(
-                "/linode/instances",
-                method="POST",
-                data={
-                    "label": name,
-                    "type": vm_.get("size"),
-                    "region": vm_.get("location"),
-                    "private_ip": assign_private_ip,
-                    "booted": True,
-                    "root_pass": password,
-                    "authorized_keys": pub_ssh_keys,
-                    "image": vm_.get("image"),
-                    "swap_size": swap_size,
-                },
-            )
+            data = {
+                "label": name,
+                "type": vm_.get("size"),
+                "region": vm_.get("location"),
+                "private_ip": assign_private_ip,
+                "booted": True,
+                "root_pass": password,
+                "authorized_keys": pub_ssh_keys,
+                "image": vm_.get("image"),
+                "swap_size": swap_size,
+            }
+            if userdata is not None:
+                data["metadata"] = {"user_data": userdata}
+            result = self._query("/linode/instances", method="POST", data=data)
 
         linode_id = result.get("id")
 

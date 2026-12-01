@@ -38,6 +38,15 @@ Ported from `salt/cloud/clouds/linode.py` at v3006.27.
   salt-cloud may run as the master's `user` (found live: a key under /root
   with `user: salt`).
 
+### Added
+
+- `userdata_file` and `userdata` profile options pass user data (usually a
+  cloud-init `#cloud-config`) to the VM through Linode's Metadata service,
+  rendered with `userdata_template` when one is set. Found useful live: user
+  data that points Ubuntu's security repository at `mirrors.linode.com` keeps
+  the bootstrap's `apt-get update` from crawling when `security.ubuntu.com`
+  is slow to reach.
+
 ### Changed
 
 - Listing nodes reads IPs from the list response instead of fetching each

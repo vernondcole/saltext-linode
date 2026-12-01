@@ -1,5 +1,6 @@
 # Fake API handlers mirror requests.request's signature and ignore some arguments.
 # pylint: disable=unused-argument
+import base64
 import json
 from unittest.mock import MagicMock
 from unittest.mock import patch
@@ -37,6 +38,7 @@ def utils():
         "cloud.bootstrap": MagicMock(return_value={"deployed": True}),
         "cloud.delete_minion_cachedir": MagicMock(),
         "cloud.list_nodes_select": MagicMock(return_value={}),
+        "cloud.userdata_template": MagicMock(side_effect=lambda _opts, _vm, data: data),
     }
 
 
@@ -262,6 +264,7 @@ def test_create_new_linode_bootstraps_on_public_ip(utils):
     assert created["root_pass"] == "F00barbaz"
     assert created["authorized_keys"] == ["ssh-ed25519 AAAA test"]
     assert created["private_ip"] is False
+    assert "metadata" not in created
     assert vm_["ssh_host"] == "45.79.10.5"
     assert ret["deployed"] is True and ret["id"] == 7
     utils["cloud.bootstrap"].assert_called_once()
@@ -377,3 +380,54 @@ def test_unreadable_ssh_key_file_says_why(tmp_path):
     missing = tmp_path / "nope.pub"
     with pytest.raises(SaltCloudSystemExit, match=r"Cannot read SSH key file .*nope\.pub"):
         linode._get_ssh_keys({"driver": "my-linode:linode", "ssh_key_files": [str(missing)]})
+
+
+CLOUD_CONFIG = """#cloud-config
+apt:
+  security:
+    - arches: [default]
+      uri: http://mirrors.linode.com/ubuntu
+"""
+
+
+def test_create_sends_userdata_file_as_metadata(tmp_path, utils):
+    userdata = tmp_path / "mirror.yml"
+    userdata.write_text(CLOUD_CONFIG, encoding="utf-8")
+    created = {}
+    vm_ = {
+        "name": "web1",
+        "profile": None,
+        "driver": "my-linode:linode",
+        "size": "g6-nanode-1",
+        "location": "us-west",
+        "image": "linode/ubuntu24.04",
+        "userdata_file": str(userdata),
+    }
+    patcher, _ = _api(_create_routes(created, _instance(7, "web1")))
+    with patcher:
+        linode.create(vm_)
+    assert base64.b64decode(created["metadata"]["user_data"]).decode() == CLOUD_CONFIG
+    utils["cloud.userdata_template"].assert_called_once()
+
+
+def test_inline_userdata_is_rendered_with_userdata_template(utils):
+    utils["cloud.userdata_template"].side_effect = lambda _opts, _vm, data: data.upper()
+    encoded = linode._get_userdata({"driver": "my-linode:linode", "userdata": "#cloud-config\n"})
+    assert base64.b64decode(encoded).decode() == "#CLOUD-CONFIG\n"
+
+
+def test_no_userdata_returns_none(utils):
+    assert linode._get_userdata({"driver": "my-linode:linode"}) is None
+    utils["cloud.userdata_template"].assert_not_called()
+
+
+def test_userdata_and_userdata_file_together_are_rejected(tmp_path):
+    vm_ = {"driver": "my-linode:linode", "userdata": "x", "userdata_file": str(tmp_path / "y")}
+    with pytest.raises(SaltCloudConfigError, match="not both"):
+        linode._get_userdata(vm_)
+
+
+def test_unreadable_userdata_file_says_why(tmp_path):
+    vm_ = {"driver": "my-linode:linode", "userdata_file": str(tmp_path / "nope.yml")}
+    with pytest.raises(SaltCloudSystemExit, match=r"Cannot read userdata_file .*nope\.yml"):
+        linode._get_userdata(vm_)
